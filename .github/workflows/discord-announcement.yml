@@ -1,0 +1,211 @@
+name: Discord Announcement
+
+on:
+  workflow_run:
+    workflows:
+      - "Publish"
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Mod version override (leave blank to read stonecutter.properties.toml)"
+        required: false
+        type: string
+        default: ""
+      ping_role:
+        description: "Ping DISCORD_ROLE_ID secret if configured"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Determine release version
+        id: mod_info
+        env:
+          INPUT_VER: ${{ inputs.version }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          if [ -n "$INPUT_VER" ]; then
+            VERSION="${INPUT_VER#v}"
+          elif [[ "$HEAD_BRANCH" == v* ]]; then
+            VERSION="${HEAD_BRANCH#v}"
+          else
+            VERSION=$(grep -E "^mod\.version\s*=" stonecutter.properties.toml | cut -d'"' -f2 | tr -d '[:space:]')
+            if [ -z "$VERSION" ]; then
+              VERSION=$(grep -E "^version\s*=" gradle.properties | cut -d'=' -f2 | tr -d '[:space:]')
+            fi
+            if [ -z "$VERSION" ]; then
+              VERSION=$(grep -E "^mod_version\s*=" gradle.properties | cut -d'=' -f2 | tr -d '[:space:]')
+            fi
+          fi
+
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not determine mod version."
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Announcing version: ${VERSION}"
+
+      - name: Build Discord webhook payload
+        env:
+          TARGET_VERSION: ${{ steps.mod_info.outputs.version }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ROLE_ID: ${{ secrets.DISCORD_ROLE_ID }}
+          PING_ROLE: ${{ github.event_name != 'workflow_dispatch' || inputs.ping_role }}
+          MODRINTH_URL: ${{ vars.MODRINTH_URL }}
+        run: |
+          python3 - <<'EOF'
+          import json
+          import os
+          import re
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          version = os.environ["TARGET_VERSION"].split("+", 1)[0].strip()
+          repo = os.environ["REPO"]
+          sha = os.environ["SHA"]
+          role_id = os.environ.get("ROLE_ID", "").strip()
+          ping_role = os.environ.get("PING_ROLE", "true").lower() == "true"
+          modrinth_url = os.environ.get("MODRINTH_URL", "").strip() or "https://modrinth.com/mod/underground-village,-stoneholm"
+
+          changelog_path = Path("Changelog.md")
+          lines = changelog_path.read_text(encoding="utf-8").splitlines() if changelog_path.exists() else []
+
+          def extract_section(pattern):
+              regex = re.compile(pattern, re.IGNORECASE)
+              other_ver = re.compile(r"^#\s+.*\[Version:")
+              sep = re.compile(r"^-{10,}\s*$")
+              capturing = False
+              collected = []
+              for line in lines:
+                  if not capturing:
+                      if regex.search(line):
+                          capturing = True
+                          collected.append(line)
+                  else:
+                      if sep.match(line) or other_ver.match(line):
+                          break
+                      collected.append(line)
+              while collected and not collected[-1].strip():
+                  collected.pop()
+              return collected
+
+          section_lines = extract_section(rf"^#\s+.*\[Version:{re.escape(version)}\]")
+          if not section_lines:
+              section_lines = extract_section(r"^#\s+\[NEW\]")
+
+          # Strip redundant header/link boilerplate because those are rendered in dedicated embed fields.
+          skip_prefixes = (
+              "# ",
+              "Minecraft Version:",
+              "Minecraft Versions:",
+              "Date:",
+              "Project page:",
+              "Source:",
+              "The Update will be live soon",
+              "checkout full changelogs",
+          )
+          cleaned = [line for line in section_lines if not line.strip().startswith(skip_prefixes)]
+          while cleaned and not cleaned[0].strip():
+              cleaned.pop(0)
+
+          body = "\n".join(cleaned).strip()
+          raw_base = f"https://raw.githubusercontent.com/{repo}/{sha}/.img/"
+          body = body.replace("](.img/", f"]({raw_base}").replace('src=".img/', f'src="{raw_base}')
+
+          if not body:
+              body = f"Underground Village **v{version}** is now available!"
+
+          max_len = 3900
+          if len(body) > max_len:
+              body = body[:max_len].rstrip() + "\n..."
+
+          logo_url = f"https://raw.githubusercontent.com/{repo}/{sha}/src/main/resources/icon.png"
+          curseforge_url = "https://www.curseforge.com/minecraft/mc-mods/underground-villages-stoneholm"
+          github_url = f"https://github.com/{repo}/releases"
+          primary_url = modrinth_url if modrinth_url else curseforge_url
+
+          download_links = []
+          if modrinth_url:
+              download_links.append(f"[Modrinth]({modrinth_url})")
+          download_links.append(f"[CurseForge]({curseforge_url})")
+          download_links.append(f"[GitHub]({github_url})")
+
+          embed = {
+              "author": {
+                  "name": "Underground Village Update",
+                  "url": primary_url,
+                  "icon_url": logo_url,
+              },
+              "title": f"Underground Village v{version} is out!",
+              "url": primary_url,
+              "description": body,
+              "color": 0x94E4D3,
+              "thumbnail": {"url": logo_url},
+              "fields": [
+                  {"name": "Minecraft", "value": "1.21.1 · 26.1 · 26.3", "inline": True},
+                  {"name": "Loaders", "value": "Fabric · NeoForge", "inline": True},
+                  {
+                      "name": "Downloads",
+                      "value": " • ".join(download_links),
+                      "inline": False,
+                  },
+              ],
+              "footer": {"text": "Reggarf • Underground Village"},
+              "timestamp": datetime.now(timezone.utc).isoformat(),
+          }
+
+          payload = {"embeds": [embed]}
+          cleaned_role = role_id.strip().strip('"').strip("'")
+          role_match = re.fullmatch(r"(?:<@&)?(\d{15,25})>?", cleaned_role)
+          if ping_role and cleaned_role:
+              if role_match:
+                  clean_id = role_match.group(1)
+                  payload["content"] = f"<@&{clean_id}>"
+                  payload["allowed_mentions"] = {"roles": [clean_id]}
+              elif cleaned_role.lower() in ("@everyone", "everyone"):
+                  payload["content"] = "@everyone"
+                  payload["allowed_mentions"] = {"parse": ["everyone"]}
+              elif cleaned_role.lower() in ("@here", "here"):
+                  payload["content"] = "@here"
+                  payload["allowed_mentions"] = {"parse": ["everyone"]}
+              else:
+                  print("::warning::DISCORD_ROLE_ID is not a numeric role ID or <@&ID>; posting without role mention.")
+                  payload["allowed_mentions"] = {"parse": []}
+          else:
+              payload["allowed_mentions"] = {"parse": []}
+
+          Path("discord_payload.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(Path("discord_payload.json").read_text(encoding="utf-8"))
+          EOF
+
+      - name: Send Discord announcement
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::error::DISCORD_WEBHOOK_URL secret is not set in GitHub repository Secrets."
+            exit 1
+          fi
+
+          curl --fail-with-body -sS -X POST \
+            -H "Content-Type: application/json" \
+            -d @discord_payload.json \
+            "$DISCORD_WEBHOOK_URL"

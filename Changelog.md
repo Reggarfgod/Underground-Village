@@ -1,5 +1,18 @@
 ChangeLog 
-# [NEW] [Version:3.1.2]
+# [NEW] [Version:3.1.3]
+
+Minecraft Version: 1.21.1, 26.1, 26.3 ( Neoforge and Fabric )
+Date: Dec 26, 2026
+
+The Update will be live soon :- https://www.curseforge.com/minecraft/mc-mods/underground-villages-stoneholm
+checkout full changelogs with image on discord :- https://discord.gg/JBFNW3wdTm
+
+## Fixed
+
+- **Chunk Generation Crash (`Requested chunk unavailable during world generation`)**: Fixed a crash that could kick singleplayer players back to the main menu (or crash servers) when generating chunks for underground villages—such as `ocean_village`—after reloading a world or when the biome palette cache misses. Biome palette fallback lookup now samples the uncached noise biome directly and guards surface height lookups instead of querying unavailable neighboring chunks during `WorldGenRegion` generation ([#10](https://github.com/Reggarfgod/Underground-Village/issues/10)).
+
+------------------------------------------------------------------------------------------------------------
+# [OLD] [Version:3.1.2]
 
 Minecraft Version: 1.21.1, 26.1, 26.3 ( Neoforge and Fabric )
 Date: Nov 27, 2026
